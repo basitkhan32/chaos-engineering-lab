@@ -1,0 +1,77 @@
+apiVersion: litmuschaos.io/v1alpha1
+kind: ChaosEngine
+metadata:
+  name: pod-kill-engine
+  namespace: ${NS}
+  labels:
+    app.kubernetes.io/part-of: litmus
+    experiment: pod-kill
+spec:
+  # Target workload
+  appinfo:
+    appns: ${NS}
+    applabel: "${LABEL}"
+    appkind: deployment
+
+  # Engine state: active | stop
+  engineState: active
+
+  chaosServiceAccount: pod-kill-sa
+
+  # annotationCheck: when true, Litmus only targets pods annotated with
+  # litmuschaos.io/chaos="true" — safer for shared clusters
+  annotationCheck: "false"
+
+  monitoring: true
+
+  jobCleanUpPolicy: delete
+
+  experiments:
+    - name: pod-delete
+      spec:
+        probe:
+          # HTTP probe — verifies the service is responding during chaos
+          - name: check-service-availability
+            type: httpProbe
+            httpProbe/inputs:
+              url: "http://${SERVICE_URL:-localhost:8080/health}"
+              insecureSkipVerify: false
+              method:
+                get:
+                  criteria: ==
+                  responseCode: "200"
+            mode: Continuous
+            runProperties:
+              probeTimeout: 5s
+              interval: 5s
+              retry: 3
+              probePollingInterval: 2s
+
+          # Prometheus probe — verifies availability SLO stays above threshold
+          - name: check-availability-slo
+            type: promProbe
+            promProbe/inputs:
+              endpoint: "http://kube-prometheus-stack-prometheus.observability:9090"
+              query: >
+                (sum(rate(http_requests_total{status_code!~"5.."}[2m]))
+                 / sum(rate(http_requests_total[2m]))) * 100
+              comparator:
+                type: float
+                criteria: ">="
+                value: "99.0"
+            mode: Edge
+            runProperties:
+              probeTimeout: 10s
+              interval: 10s
+              retry: 2
+
+        components:
+          env:
+            - name: TOTAL_CHAOS_DURATION
+              value: "${DURATION}"
+            - name: CHAOS_INTERVAL
+              value: "10"
+            - name: FORCE
+              value: "false"
+            - name: PODS_AFFECTED_PERC
+              value: "50"

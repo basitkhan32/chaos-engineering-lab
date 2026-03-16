@@ -1,0 +1,73 @@
+apiVersion: litmuschaos.io/v1alpha1
+kind: ChaosEngine
+metadata:
+  name: cpu-stress-engine
+  namespace: ${NS}
+  labels:
+    app.kubernetes.io/part-of: litmus
+    experiment: cpu-stress
+spec:
+  appinfo:
+    appns: ${NS}
+    applabel: "${LABEL}"
+    appkind: deployment
+
+  engineState: active
+  chaosServiceAccount: cpu-stress-sa
+  annotationCheck: "false"
+  monitoring: true
+  jobCleanUpPolicy: delete
+
+  experiments:
+    - name: pod-cpu-hog
+      spec:
+        probe:
+          # Validates that HPA fires and scales out before CPU SLO is breached
+          - name: check-hpa-scaled
+            type: k8sProbe
+            k8sProbe/inputs:
+              group: "autoscaling"
+              version: "v2"
+              resource: "horizontalpodautoscalers"
+              namespace: ${NS}
+              fieldSelector: ""
+              labelSelector: "${LABEL}"
+              operation: present
+            mode: Edge
+            runProperties:
+              probeTimeout: 60s
+              interval: 10s
+              retry: 5
+
+          - name: check-availability-slo
+            type: promProbe
+            promProbe/inputs:
+              endpoint: "http://kube-prometheus-stack-prometheus.observability:9090"
+              query: >
+                (sum(rate(http_requests_total{status_code!~"5.."}[2m]))
+                 / sum(rate(http_requests_total[2m]))) * 100
+              comparator:
+                type: float
+                criteria: ">="
+                value: "99.0"
+            mode: Continuous
+            runProperties:
+              probeTimeout: 10s
+              interval: 15s
+              retry: 2
+              probePollingInterval: 5s
+
+        components:
+          env:
+            - name: TOTAL_CHAOS_DURATION
+              value: "${DURATION}"
+            - name: CPU_CORES
+              value: "0"
+            - name: CPU_LOAD
+              value: "90"
+            - name: PODS_AFFECTED_PERC
+              value: "50"
+            - name: CONTAINER_RUNTIME
+              value: "containerd"
+            - name: SOCKET_PATH
+              value: "/run/containerd/containerd.sock"

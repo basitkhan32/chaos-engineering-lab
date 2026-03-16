@@ -1,0 +1,33 @@
+apiVersion: chaos-mesh.org/v1alpha1
+kind: StressChaos
+metadata:
+  name: cpu-stress
+  namespace: chaos-testing
+  labels:
+    experiment: cpu-stress
+    tool: chaos-mesh
+spec:
+  selector:
+    namespaces:
+      - ${NS}
+    labelSelectors:
+      ${LABEL}
+
+  mode: fixed-percent
+  value: "50"
+
+  duration: "${DURATION}"
+
+  stressors:
+    cpu:
+      # Workers: number of goroutines continuously spinning
+      workers: 4
+      # Load: target CPU load percentage per worker (0-100)
+      load: 90
+      # Options passed to stress-ng — fine-grained control
+      options:
+        - "--cpu-method all"   # cycle through all CPU stress algorithms
+
+  # Optional: target a specific container in the pod
+  # containerNames:
+  #   - app

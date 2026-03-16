@@ -1,0 +1,40 @@
+apiVersion: chaos-mesh.org/v1alpha1
+kind: NetworkChaos
+metadata:
+  name: network-delay
+  namespace: chaos-testing
+  labels:
+    experiment: network-delay
+    tool: chaos-mesh
+spec:
+  action: delay
+
+  selector:
+    namespaces:
+      - ${NS}
+    labelSelectors:
+      ${LABEL}
+
+  mode: fixed-percent
+  value: "50"
+
+  duration: "${DURATION}"
+
+  # Direction: to = egress, from = ingress, both = bidirectional
+  direction: to
+
+  delay:
+    # Fixed latency
+    latency: "2000ms"
+    # Adds Gaussian jitter (± correlation %) to simulate realistic variance
+    correlation: "25"
+    jitter: "200ms"
+
+  # Scope the delay to specific destination pods only (optional)
+  # target:
+  #   selector:
+  #     namespaces:
+  #       - default
+  #     labelSelectors:
+  #       app: downstream-service
+  #   mode: all

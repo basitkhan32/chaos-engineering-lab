@@ -1,0 +1,76 @@
+apiVersion: litmuschaos.io/v1alpha1
+kind: ChaosEngine
+metadata:
+  name: network-chaos-engine
+  namespace: ${NS}
+  labels:
+    app.kubernetes.io/part-of: litmus
+    experiment: network-chaos
+spec:
+  appinfo:
+    appns: ${NS}
+    applabel: "${LABEL}"
+    appkind: deployment
+
+  engineState: active
+  chaosServiceAccount: network-chaos-sa
+  annotationCheck: "false"
+  monitoring: true
+  jobCleanUpPolicy: delete
+
+  experiments:
+    - name: pod-network-latency
+      spec:
+        probe:
+          # Latency probe — verifies p99 stays within SLO during 2s injected delay
+          # (a well-configured timeout/circuit-breaker should keep p99 < 3s)
+          - name: check-latency-slo
+            type: promProbe
+            promProbe/inputs:
+              endpoint: "http://kube-prometheus-stack-prometheus.observability:9090"
+              query: >
+                histogram_quantile(0.99,
+                  sum by(le)(rate(http_request_duration_seconds_bucket[2m]))
+                ) * 1000
+              comparator:
+                type: float
+                criteria: "<="
+                value: "3000"
+            mode: Continuous
+            runProperties:
+              probeTimeout: 10s
+              interval: 15s
+              retry: 2
+              probePollingInterval: 5s
+
+          - name: check-availability-slo
+            type: promProbe
+            promProbe/inputs:
+              endpoint: "http://kube-prometheus-stack-prometheus.observability:9090"
+              query: >
+                (sum(rate(http_requests_total{status_code!~"5.."}[2m]))
+                 / sum(rate(http_requests_total[2m]))) * 100
+              comparator:
+                type: float
+                criteria: ">="
+                value: "99.0"
+            mode: Edge
+            runProperties:
+              probeTimeout: 10s
+              interval: 10s
+              retry: 2
+
+        components:
+          env:
+            - name: TOTAL_CHAOS_DURATION
+              value: "${DURATION}"
+            - name: NETWORK_LATENCY
+              value: "2000"
+            - name: JITTER
+              value: "200"
+            - name: CONTAINER_RUNTIME
+              value: "containerd"
+            - name: SOCKET_PATH
+              value: "/run/containerd/containerd.sock"
+            - name: PODS_AFFECTED_PERC
+              value: "50"

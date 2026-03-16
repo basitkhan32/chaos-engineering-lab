@@ -1,0 +1,29 @@
+apiVersion: chaos-mesh.org/v1alpha1
+kind: PodChaos
+metadata:
+  name: pod-kill
+  namespace: chaos-testing
+  labels:
+    experiment: pod-kill
+    tool: chaos-mesh
+spec:
+  action: pod-kill
+
+  # Target selector
+  selector:
+    namespaces:
+      - ${NS}
+    labelSelectors:
+      ${LABEL}
+
+  # one    = kill one pod at a time
+  # all    = kill all matching pods simultaneously (high blast radius)
+  # fixed  = kill a fixed number (set value in fixedCount)
+  # fixed-percent = kill a fixed percentage (set value in value)
+  mode: fixed-percent
+  value: "50"
+
+  duration: "${DURATION}"
+
+  # gracePeriod = 0 simulates SIGKILL; set to > 0 for graceful SIGTERM test
+  gracePeriod: 0

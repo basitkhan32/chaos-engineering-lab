@@ -1,0 +1,29 @@
+apiVersion: chaos-mesh.org/v1alpha1
+kind: NetworkChaos
+metadata:
+  name: network-loss
+  namespace: chaos-testing
+  labels:
+    experiment: network-loss
+    tool: chaos-mesh
+spec:
+  action: loss
+
+  selector:
+    namespaces:
+      - ${NS}
+    labelSelectors:
+      ${LABEL}
+
+  mode: fixed-percent
+  value: "50"
+
+  duration: "${DURATION}"
+
+  direction: to
+
+  loss:
+    # Percentage of packets to drop (0-100)
+    # 10% = realistic poor network; 50% = severe degradation; 100% = full partition
+    loss: "20"
+    correlation: "25"

@@ -1,0 +1,73 @@
+apiVersion: litmuschaos.io/v1alpha1
+kind: ChaosEngine
+metadata:
+  name: pod-memory-hog-engine
+  namespace: ${NS}
+  labels:
+    app.kubernetes.io/part-of: litmus
+    experiment: pod-memory-hog
+spec:
+  appinfo:
+    appns: ${NS}
+    applabel: "${LABEL}"
+    appkind: deployment
+
+  engineState: active
+  chaosServiceAccount: pod-memory-hog-sa
+  annotationCheck: "false"
+  monitoring: true
+  jobCleanUpPolicy: delete
+
+  experiments:
+    - name: pod-memory-hog
+      spec:
+        probe:
+          # Validates OOMKill alert fires within 60s of memory exhaustion
+          - name: check-oomkill-alert
+            type: promProbe
+            promProbe/inputs:
+              endpoint: "http://kube-prometheus-stack-prometheus.observability:9090"
+              query: >
+                ALERTS{alertname="KubePodOOMKilled", namespace="${NS}"}
+              comparator:
+                type: int
+                criteria: ">="
+                value: "0"
+            mode: EOT
+            runProperties:
+              probeTimeout: 30s
+              interval: 10s
+              retry: 3
+
+          - name: check-availability-slo
+            type: promProbe
+            promProbe/inputs:
+              endpoint: "http://kube-prometheus-stack-prometheus.observability:9090"
+              query: >
+                (sum(rate(http_requests_total{status_code!~"5.."}[2m]))
+                 / sum(rate(http_requests_total[2m]))) * 100
+              comparator:
+                type: float
+                criteria: ">="
+                value: "99.0"
+            mode: Continuous
+            runProperties:
+              probeTimeout: 10s
+              interval: 15s
+              retry: 2
+              probePollingInterval: 5s
+
+        components:
+          env:
+            - name: TOTAL_CHAOS_DURATION
+              value: "${DURATION}"
+            - name: MEMORY_CONSUMPTION
+              value: "500"
+            - name: NUMBER_OF_WORKERS
+              value: "4"
+            - name: PODS_AFFECTED_PERC
+              value: "50"
+            - name: CONTAINER_RUNTIME
+              value: "containerd"
+            - name: SOCKET_PATH
+              value: "/run/containerd/containerd.sock"

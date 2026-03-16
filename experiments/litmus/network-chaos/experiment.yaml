@@ -1,0 +1,58 @@
+apiVersion: litmuschaos.io/v1alpha1
+kind: ChaosExperiment
+metadata:
+  name: pod-network-latency
+  namespace: ${NS}
+  labels:
+    name: pod-network-latency
+    app.kubernetes.io/part-of: litmus
+spec:
+  definition:
+    scope: Namespaced
+    permissions:
+      - apiGroups: [""]
+        resources: ["pods"]
+        verbs: ["create", "delete", "get", "list", "patch", "update", "deletecollection"]
+      - apiGroups: [""]
+        resources: ["pods/exec", "pods/log", "events"]
+        verbs: ["create", "get", "list", "watch"]
+      - apiGroups: ["apps"]
+        resources: ["deployments", "statefulsets", "replicasets", "daemonsets"]
+        verbs: ["list", "get"]
+      - apiGroups: ["litmuschaos.io"]
+        resources: ["chaosengines", "chaosexperiments", "chaosresults"]
+        verbs: ["create", "get", "list", "patch", "update", "delete"]
+    image: litmuschaos/go-runner:3.0.0
+    imagePullPolicy: Always
+    args:
+      - -c
+      - ./experiments -name pod-network-latency
+    command:
+      - /bin/bash
+    env:
+      - name: TOTAL_CHAOS_DURATION
+        value: "${DURATION}"
+      - name: NETWORK_LATENCY
+        # Latency in milliseconds to inject on egress traffic
+        value: "2000"
+      - name: JITTER
+        # Random jitter added to the latency (ms) — simulates real-world variance
+        value: "200"
+      - name: CONTAINER_RUNTIME
+        value: "containerd"
+      - name: SOCKET_PATH
+        value: "/run/containerd/containerd.sock"
+      - name: PODS_AFFECTED_PERC
+        value: "50"
+      - name: TARGET_CONTAINER
+        # Leave empty to target all containers in the pod
+        value: ""
+      - name: DESTINATION_IPS
+        # Scope the latency to specific destination IPs/CIDRs (empty = all)
+        value: ""
+      - name: DESTINATION_HOSTS
+        # Scope the latency to specific destination hostnames (empty = all)
+        value: ""
+    labels:
+      name: pod-network-latency
+      app.kubernetes.io/part-of: litmus

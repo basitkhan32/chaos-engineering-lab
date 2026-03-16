@@ -1,0 +1,291 @@
+name: Chaos Experiment
+
+on:
+  # Manual trigger — choose experiment parameters from the Actions UI
+  workflow_dispatch:
+    inputs:
+      experiment:
+        description: "Experiment to run"
+        required: true
+        type: choice
+        options:
+          - pod-kill
+          - network-delay
+          - network-loss
+          - cpu-stress
+          - pod-memory-hog
+          - io-chaos
+      tool:
+        description: "Chaos tool"
+        required: true
+        type: choice
+        options:
+          - chaos-mesh
+          - litmus
+      namespace:
+        description: "Target namespace"
+        required: true
+        default: "staging"
+      label:
+        description: "Target pod label (key=value)"
+        required: true
+        default: "app=nginx"
+      duration:
+        description: "Experiment duration (Chaos Mesh: '60s', Litmus: '60')"
+        required: true
+        default: "60s"
+      slo_abort_threshold:
+        description: "Abort if availability drops below this % during experiment"
+        required: true
+        default: "99.5"
+
+  # Scheduled Game Day — every Tuesday at 10:00 UTC (staging only)
+  schedule:
+    - cron: "0 10 * * 2"
+
+permissions:
+  contents: write
+  pull-requests: write
+
+env:
+  PROMETHEUS_URL: ${{ secrets.PROMETHEUS_URL || 'http://prometheus.observability.svc:9090' }}
+  KUBECONFIG_B64: ${{ secrets.STAGING_KUBECONFIG_B64 }}
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # 1. Preflight — verify SLO is healthy before injecting anything
+  # ---------------------------------------------------------------------------
+  preflight:
+    name: Preflight Check
+    runs-on: ubuntu-latest
+
+    outputs:
+      before_snapshot: ${{ steps.snapshot.outputs.file }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure kubectl
+        run: |
+          mkdir -p ~/.kube
+          echo "$KUBECONFIG_B64" | base64 -d > ~/.kube/config
+          kubectl cluster-info
+
+      - name: Install dependencies
+        run: sudo apt-get install -y jq curl
+
+      - name: Run preflight check
+        run: |
+          chmod +x scripts/preflight.sh
+          PROMETHEUS=${{ env.PROMETHEUS_URL }} \
+          AVAILABILITY_THRESHOLD=99.9 \
+          LATENCY_THRESHOLD_MS=500 \
+          bash scripts/preflight.sh
+
+      - name: Capture before-snapshot
+        id: snapshot
+        run: |
+          chmod +x scripts/slo-snapshot.sh
+          mkdir -p reports/output
+          FILE=$(PROMETHEUS=${{ env.PROMETHEUS_URL }} \
+                 SNAPSHOT_LABEL=before \
+                 bash scripts/slo-snapshot.sh)
+          echo "file=${FILE}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload before-snapshot
+        uses: actions/upload-artifact@v4
+        with:
+          name: snapshot-before
+          path: reports/output/snapshot-before-*.json
+
+  # ---------------------------------------------------------------------------
+  # 2. Inject — apply the chaos experiment and monitor SLO every 15s
+  # ---------------------------------------------------------------------------
+  inject:
+    name: Inject — ${{ inputs.experiment || 'pod-kill' }} (${{ inputs.tool || 'chaos-mesh' }})
+    runs-on: ubuntu-latest
+    needs: preflight
+    environment: staging   # requires manual approval gate if configured
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure kubectl
+        run: |
+          mkdir -p ~/.kube
+          echo "$KUBECONFIG_B64" | base64 -d > ~/.kube/config
+
+      - name: Install dependencies
+        run: sudo apt-get install -y jq curl
+
+      - name: Set experiment variables
+        id: vars
+        run: |
+          EXPERIMENT="${{ inputs.experiment || 'pod-kill' }}"
+          TOOL="${{ inputs.tool || 'chaos-mesh' }}"
+          NS="${{ inputs.namespace || 'staging' }}"
+          LABEL="${{ inputs.label || 'app=nginx' }}"
+          DURATION="${{ inputs.duration || '60s' }}"
+          THRESHOLD="${{ inputs.slo_abort_threshold || '99.5' }}"
+
+          echo "experiment=${EXPERIMENT}" >> "$GITHUB_OUTPUT"
+          echo "tool=${TOOL}"             >> "$GITHUB_OUTPUT"
+          echo "ns=${NS}"                 >> "$GITHUB_OUTPUT"
+          echo "label=${LABEL}"           >> "$GITHUB_OUTPUT"
+          echo "duration=${DURATION}"     >> "$GITHUB_OUTPUT"
+          echo "threshold=${THRESHOLD}"   >> "$GITHUB_OUTPUT"
+
+      # ---- Apply chaos-mesh experiment ----------------------------------
+      - name: Apply Chaos Mesh experiment
+        if: steps.vars.outputs.tool == 'chaos-mesh'
+        env:
+          NS: ${{ steps.vars.outputs.ns }}
+          LABEL: ${{ steps.vars.outputs.label }}
+          DURATION: ${{ steps.vars.outputs.duration }}
+        run: |
+          EXPERIMENT="${{ steps.vars.outputs.experiment }}"
+          envsubst < "experiments/chaos-mesh/${EXPERIMENT}.yaml" | kubectl apply -f -
+          echo "Chaos Mesh experiment '${EXPERIMENT}' applied."
+
+      # ---- Apply Litmus experiment ---------------------------------------
+      - name: Apply Litmus experiment
+        if: steps.vars.outputs.tool == 'litmus'
+        env:
+          NS: ${{ steps.vars.outputs.ns }}
+          LABEL: ${{ steps.vars.outputs.label }}
+          DURATION: ${{ steps.vars.outputs.duration }}
+        run: |
+          EXPERIMENT="${{ steps.vars.outputs.experiment }}"
+          kubectl apply -f "experiments/litmus/${EXPERIMENT}/rbac.yaml"
+          kubectl apply -f "experiments/litmus/${EXPERIMENT}/experiment.yaml"
+          envsubst < "experiments/litmus/${EXPERIMENT}/engine.yaml" | kubectl apply -f -
+          echo "Litmus experiment '${EXPERIMENT}' applied."
+
+      # ---- Monitor SLO every 15s — abort if threshold breached ----------
+      - name: Monitor SLO during experiment
+        env:
+          THRESHOLD: ${{ steps.vars.outputs.threshold }}
+          DURATION_S: ${{ steps.vars.outputs.duration }}
+        run: |
+          # Strip trailing 's' from duration if present
+          DURATION_NUM=$(echo "$DURATION_S" | tr -d 's')
+          END=$(($(date +%s) + DURATION_NUM + 30))
+
+          echo "Monitoring SLO (abort threshold: ${THRESHOLD}%)..."
+          echo "Experiment window: ${DURATION_NUM}s + 30s buffer"
+
+          ABORTED=0
+          while [ "$(date +%s)" -lt "$END" ]; do
+            AVAIL=$(curl -sf "${PROMETHEUS_URL}/api/v1/query" \
+              --data-urlencode 'query=sum(rate(http_requests_total{status_code!~"5.."}[2m]))/sum(rate(http_requests_total[2m]))*100' \
+              | jq -r '.data.result[0].value[1] // "100"')
+
+            echo "$(date -u +%H:%M:%S) — Availability: ${AVAIL}%  (abort at <${THRESHOLD}%)"
+
+            if awk "BEGIN{exit !($AVAIL < $THRESHOLD)}"; then
+              echo "::error::SLO BREACH — Availability ${AVAIL}% < ${THRESHOLD}%. ABORTING."
+              ABORTED=1
+              break
+            fi
+
+            sleep 15
+          done
+
+          if [ "$ABORTED" -eq 1 ]; then
+            echo "ABORT_TRIGGERED=true" >> "$GITHUB_ENV"
+            exit 1
+          fi
+
+          echo "Experiment window complete. SLO held."
+
+      # ---- Emergency abort if monitoring step failed --------------------
+      - name: Emergency abort (Chaos Mesh)
+        if: failure() && steps.vars.outputs.tool == 'chaos-mesh'
+        run: |
+          echo "Deleting all Chaos Mesh experiments in namespace ${{ steps.vars.outputs.ns }}..."
+          kubectl delete podchaos,networkchaos,stresschaos,iochaos \
+            -n "${{ steps.vars.outputs.ns }}" --all 2>/dev/null || true
+
+      - name: Emergency abort (Litmus)
+        if: failure() && steps.vars.outputs.tool == 'litmus'
+        run: |
+          echo "Annotating ChaosEngines with abort=true..."
+          kubectl get chaosengine -n "${{ steps.vars.outputs.ns }}" \
+            -o jsonpath='{.items[*].metadata.name}' | tr ' ' '\n' | \
+            xargs -I{} kubectl annotate chaosengine {} \
+              -n "${{ steps.vars.outputs.ns }}" \
+              litmuschaos.io/abort="true" --overwrite 2>/dev/null || true
+
+  # ---------------------------------------------------------------------------
+  # 3. Report — capture after-snapshot, generate markdown report, post to PR
+  # ---------------------------------------------------------------------------
+  report:
+    name: SLO Impact Report
+    runs-on: ubuntu-latest
+    needs: [preflight, inject]
+    if: always()   # run even if inject was aborted — we still want a report
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: sudo apt-get install -y jq curl
+
+      - name: Download before-snapshot
+        uses: actions/download-artifact@v4
+        with:
+          name: snapshot-before
+          path: reports/output/
+
+      - name: Capture after-snapshot
+        run: |
+          chmod +x scripts/slo-snapshot.sh
+          PROMETHEUS=${{ env.PROMETHEUS_URL }} \
+          SNAPSHOT_LABEL=after \
+          bash scripts/slo-snapshot.sh
+
+      - name: Generate report
+        env:
+          EXPERIMENT: ${{ inputs.experiment || 'pod-kill' }}
+          TOOL: ${{ inputs.tool || 'chaos-mesh' }}
+          NS: ${{ inputs.namespace || 'staging' }}
+          LABEL: ${{ inputs.label || 'app=nginx' }}
+          DURATION: ${{ inputs.duration || '60s' }}
+          HYPOTHESIS_OUTCOME: ${{ needs.inject.result == 'success' && 'confirmed' || 'falsified' }}
+        run: |
+          chmod +x scripts/generate-report.sh
+          bash scripts/generate-report.sh
+
+      - name: Upload report artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: chaos-report-${{ inputs.experiment || 'pod-kill' }}-${{ github.run_id }}
+          path: reports/output/*.md
+          retention-days: 90
+
+      - name: Post report as PR comment
+        if: github.event_name == 'pull_request'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const glob = require('glob');
+            const files = fs.readdirSync('reports/output').filter(f => f.endsWith('.md'));
+            if (files.length === 0) return;
+            const body = fs.readFileSync(`reports/output/${files[0]}`, 'utf8');
+            github.rest.issues.createComment({
+              issue_number: context.issue.number,
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              body: `## Chaos Experiment Report\n\n${body.slice(0, 65000)}`
+            });
+
+      - name: Commit report to repo
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        run: |
+          git config user.name  "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add reports/output/*.md reports/output/*.json || true
+          git diff --staged --quiet || \
+            git commit -m "ci: chaos report ${{ inputs.experiment || 'scheduled' }} $(date -u +%Y-%m-%d)"
+          git push

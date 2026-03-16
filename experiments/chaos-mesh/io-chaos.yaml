@@ -1,0 +1,36 @@
+apiVersion: chaos-mesh.org/v1alpha1
+kind: IOChaos
+metadata:
+  name: io-chaos
+  namespace: chaos-testing
+  labels:
+    experiment: io-chaos
+    tool: chaos-mesh
+spec:
+  # latency = add delay to I/O ops; fault = return errors; attrOverride = change file attrs
+  action: latency
+
+  selector:
+    namespaces:
+      - ${NS}
+    labelSelectors:
+      ${LABEL}
+
+  mode: fixed-percent
+  value: "50"
+
+  duration: "${DURATION}"
+
+  # Path to intercept — scope to database or log directories to limit blast radius
+  volumePath: /var/lib/data
+
+  # Intercept reads, writes, or both
+  # read | write | both | all (all includes metadata ops)
+  methods:
+    - read
+    - write
+
+  delay: "100ms"
+
+  # Percentage of matching I/O calls to affect (0-100)
+  percent: 50

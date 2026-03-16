@@ -1,0 +1,59 @@
+apiVersion: litmuschaos.io/v1alpha1
+kind: ChaosExperiment
+metadata:
+  name: pod-delete
+  namespace: ${NS}
+  labels:
+    name: pod-delete
+    app.kubernetes.io/part-of: litmus
+    app.kubernetes.io/component: chaosexperiment
+spec:
+  definition:
+    scope: Namespaced
+    permissions:
+      - apiGroups: [""]
+        resources: ["pods"]
+        verbs: ["create", "delete", "get", "list", "patch", "update", "deletecollection"]
+      - apiGroups: [""]
+        resources: ["events"]
+        verbs: ["create", "get", "list", "patch", "update"]
+      - apiGroups: [""]
+        resources: ["pods/log"]
+        verbs: ["get", "list", "watch"]
+      - apiGroups: [""]
+        resources: ["pods/exec"]
+        verbs: ["get", "list", "create"]
+      - apiGroups: ["apps"]
+        resources: ["deployments", "statefulsets", "replicasets", "daemonsets"]
+        verbs: ["list", "get"]
+      - apiGroups: ["litmuschaos.io"]
+        resources: ["chaosengines", "chaosexperiments", "chaosresults"]
+        verbs: ["create", "get", "list", "patch", "update", "delete"]
+    image: litmuschaos/go-runner:3.0.0
+    imagePullPolicy: Always
+    args:
+      - -c
+      - ./experiments -name pod-delete
+    command:
+      - /bin/bash
+    env:
+      - name: TOTAL_CHAOS_DURATION
+        value: "${DURATION}"
+      - name: CHAOS_INTERVAL
+        # Kill a pod every N seconds within the chaos duration
+        value: "10"
+      - name: FORCE
+        # false = graceful termination (SIGTERM); true = immediate kill (SIGKILL)
+        value: "false"
+      - name: PODS_AFFECTED_PERC
+        # Kill this percentage of matching pods at a time
+        value: "50"
+      - name: TARGET_PODS
+        # Leave empty to target randomly; set pod name for deterministic targeting
+        value: ""
+      - name: SEQUENCE
+        # parallel | serial
+        value: "parallel"
+    labels:
+      name: pod-delete
+      app.kubernetes.io/part-of: litmus

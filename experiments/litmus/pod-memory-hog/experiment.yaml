@@ -1,0 +1,52 @@
+apiVersion: litmuschaos.io/v1alpha1
+kind: ChaosExperiment
+metadata:
+  name: pod-memory-hog
+  namespace: ${NS}
+  labels:
+    name: pod-memory-hog
+    app.kubernetes.io/part-of: litmus
+spec:
+  definition:
+    scope: Namespaced
+    permissions:
+      - apiGroups: [""]
+        resources: ["pods", "events"]
+        verbs: ["create", "delete", "get", "list", "patch", "update", "deletecollection"]
+      - apiGroups: [""]
+        resources: ["pods/exec", "pods/log"]
+        verbs: ["create", "get", "list"]
+      - apiGroups: ["apps"]
+        resources: ["deployments", "statefulsets", "replicasets", "daemonsets"]
+        verbs: ["list", "get"]
+      - apiGroups: ["litmuschaos.io"]
+        resources: ["chaosengines", "chaosexperiments", "chaosresults"]
+        verbs: ["create", "get", "list", "patch", "update", "delete"]
+    image: litmuschaos/go-runner:3.0.0
+    imagePullPolicy: Always
+    args:
+      - -c
+      - ./experiments -name pod-memory-hog
+    command:
+      - /bin/bash
+    env:
+      - name: TOTAL_CHAOS_DURATION
+        value: "${DURATION}"
+      - name: MEMORY_CONSUMPTION
+        # MB of memory to consume — set below the container's memory limit
+        # to test throttling without guaranteed OOMKill
+        value: "500"
+      - name: NUMBER_OF_WORKERS
+        # Number of concurrent memory-consuming workers
+        value: "4"
+      - name: PODS_AFFECTED_PERC
+        value: "50"
+      - name: TARGET_CONTAINER
+        value: ""
+      - name: CONTAINER_RUNTIME
+        value: "containerd"
+      - name: SOCKET_PATH
+        value: "/run/containerd/containerd.sock"
+    labels:
+      name: pod-memory-hog
+      app.kubernetes.io/part-of: litmus

@@ -1,0 +1,15 @@
+# Generated reports — committed only after review
+reports/output/
+
+# Kubeconfig with credentials
+kubeconfig
+*.kubeconfig
+
+# OS
+.DS_Store
+Thumbs.db
+
+# IDE
+.idea/
+.vscode/
+*.swp
